@@ -1,0 +1,47 @@
+name: Build ItchPlay APK
+on: [workflow_dispatch, push]
+permissions: {contents: read}
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      UPSTREAM: 3e8911177537a1a9f702fdd2bed43f38708380e6
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: overlay}
+      - uses: actions/checkout@v4
+        with: {repository: StevenMXZ/Winlator-Ludashi, ref: "${{ env.UPSTREAM }}", submodules: recursive, path: src}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: dtolnay/rust-toolchain@stable
+        with: {targets: aarch64-linux-android}
+      - name: Patch ItchPlay
+        run: python3 overlay/patch.py src
+      - name: Arsipkan source (GPL-3.0)
+        run: tar --exclude=.git -czf ItchPlay-source.tar.gz src overlay
+      - name: Siapkan kunci tanda tangan
+        env:
+          B64: ${{ secrets.KEYSTORE_B64 }}
+          PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/itchplay.p12"
+          if [ -n "$B64" ]; then echo "$B64" | base64 -d > "$KS"; P="$PASS"; else
+            P=itchplay-temp
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass $P -alias upstream -keyalg RSA -keysize 2048 -validity 10000 -dname CN=ItchPlay
+          fi
+          echo "LUDASHI_KEYSTORE_PATH=$KS" >> $GITHUB_ENV
+          echo "LUDASHI_STORE_PASSWORD=$P" >> $GITHUB_ENV
+      - name: Build APK
+        working-directory: src
+        run: |
+          bash .github/scripts/prepare-native-tools.sh
+          bash .github/scripts/prepare-steam-launcher.sh
+          bash .github/scripts/prepare-gradle.sh
+          bash gradlew assembleRelease --no-daemon --max-workers=2 -PappId=com.ludashi.benchmark -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m" --no-configuration-cache --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ItchPlay
+          path: |
+            src/app/build/outputs/apk/release/*.apk
+            ItchPlay-source.tar.gz
